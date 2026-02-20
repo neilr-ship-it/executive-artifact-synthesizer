@@ -1,0 +1,43 @@
+import PyPDF2
+from docx import Document
+from pptx import Presentation
+import pandas as pd
+import io
+
+def extract_text_from_file(uploaded_file):
+    """
+    Extract text from various file types.
+    Returns: (text, file_type)
+    """
+    text = ""
+    file_type = uploaded_file.name.split('.')[-1].lower()
+    
+    try:
+        if file_type == 'pdf':
+            pdf_reader = PyPDF2.PdfReader(uploaded_file)
+            for page in pdf_reader.pages:
+                text += page.extract_text()
+        
+        elif file_type == 'docx':
+            doc = Document(uploaded_file)
+            text = "\n".join([paragraph.text for paragraph in doc.paragraphs])
+        
+        elif file_type == 'pptx':
+            prs = Presentation(uploaded_file)
+            for slide in prs.slides:
+                for shape in slide.shapes:
+                    if hasattr(shape, "text"):
+                        text += shape.text + "\n"
+        
+        elif file_type == 'xlsx':
+            df = pd.read_excel(uploaded_file)
+            text = df.to_string()
+        
+        elif file_type == 'csv':
+            df = pd.read_csv(uploaded_file)
+            text = df.to_string()
+        
+        return text, file_type
+    
+    except Exception as e:
+        return f"Error extracting text: {str(e)}", file_type
