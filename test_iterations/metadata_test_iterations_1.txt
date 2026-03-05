@@ -1,0 +1,85 @@
+=== METADATA EXTRACTION TEST 1 ===
+Date: March 5, 2026
+
+--- CURRENT PROMPT ---
+
+Analyze this document and extract the following metadata:
+- Project name (e.g., "Azure AI", "Project Tempest")
+- Team name (e.g., "Engineering", "Product", "Marketing")
+- Week or date (e.g., "Week of Jan 15", "January 2026")
+- Artifact type (e.g., "Status Report", "Meeting Notes", "Project Update")
+
+If any field cannot be determined from the text, respond with "Unknown".
+
+Document text (first 2000 characters):
+{text[:2000]}
+
+Respond ONLY in this exact format:
+Project: [project name]
+Team: [team name]
+Week: [week/date]
+Type: [artifact type]
+
+--- TEST RESULTS ---
+
+File 1: P2_Field_Feedback_Summary.pdf
+Extracted Metadata:
+- Project: Project 2: Internal Insights Tool Pilot ✅
+- Team: Internal Tools ✅
+- Week: February 18, 2026 ✅
+- Type: pdf ⚠️
+Accuracy: 75%
+
+File 2: P2_Weekly_Status_Report_docx.pdf
+Extracted Metadata:
+- Project: Project 2: Internal Insights Tool Pilot ✅
+- Team: Unknown ❌
+- Week: February 16, 2026 – February 20, 2026 ✅
+- Type: pdf ⚠️
+Accuracy: 50%
+Note: Document clearly states "Mike R., Business Program Manager (CE&S)" but team not extracted
+
+File 3: QBR_P2_Interrnal_Insights_Tool_Pilot_pptx.pdf
+Extracted Metadata:
+- Project: Project 2: Internal Insights Tool Pilot ✅
+- Team: CE&S GCS ✅
+- Week: FY26 Q3 (February 2026 Review) ✅
+- Type: pdf ⚠️
+Accuracy: 75%
+
+--- SUMMARY METRICS ---
+
+Overall Accuracy: 67% (8/12 fields correct)
+- Project extraction: 100% (3/3)
+- Team extraction: 67% (2/3)
+- Week extraction: 100% (3/3)
+- Type extraction: 0% (0/3) - returns file extension instead of document type
+
+Database Status:
+- Total files stored: 3
+- Total chunks: 34
+- ChromaDB working: ✅
+
+--- KEY FINDINGS ---
+
+Strengths:
+1. Project name extraction is highly accurate (100%)
+2. Date/period extraction handles multiple formats well:
+   - Specific dates ("February 18, 2026")
+   - Date ranges ("February 16, 2026 – February 20, 2026")
+   - Fiscal periods ("FY26 Q3 (February 2026 Review)")
+3. All documents successfully stored and chunked
+
+Weaknesses:
+1. Team extraction inconsistent - missed "CE&S" when mentioned parenthetically
+2. Type field returns file extension ("pdf") instead of document type ("Status Report", "Field Feedback", etc.)
+3. Prompt may need more explicit examples for team extraction
+
+Potential Improvements:
+- Add more context to team extraction (look for parenthetical org codes)
+- Separate file type from artifact type in metadata schema
+- Test prompt variations that explicitly request looking at headers/signatures for team info
+
+Next Steps:
+- Proceed to Week 3: Build filter interface and multi-document retrieval
+- Revisit prompt optimization in Week 4 during synthesis testing
