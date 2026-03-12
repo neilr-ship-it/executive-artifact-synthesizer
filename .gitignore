@@ -225,3 +225,5 @@ chroma_db/
 
 # Streamlit
 .streamlit/
+
+exports/
