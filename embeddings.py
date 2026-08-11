@@ -1,10 +1,6 @@
-from langchain.text_splitter import RecursiveCharacterTextSplitter
 from anthropic import Anthropic
-import os
-from dotenv import load_dotenv
 
-# Load environment variables from .env file
-load_dotenv()
+from guardrails import get_secret
 
 def chunk_text(text, chunk_size=2000, chunk_overlap=200):
     """
@@ -18,24 +14,51 @@ def chunk_text(text, chunk_size=2000, chunk_overlap=200):
     Returns:
         List of text chunks
     """
-    text_splitter = RecursiveCharacterTextSplitter(
-        chunk_size=chunk_size,
-        chunk_overlap=chunk_overlap,
-        length_function=len,
-        separators=["\n\n", "\n", ". ", " ", ""]
-    )
-    
-    chunks = text_splitter.split_text(text)
+    if chunk_size <= 0 or chunk_overlap < 0 or chunk_overlap >= chunk_size:
+        raise ValueError("Chunk size must be positive and overlap must be smaller.")
+    chunks = []
+    start = 0
+    while start < len(text):
+        target_end = min(start + chunk_size, len(text))
+        end = target_end
+        if target_end < len(text):
+            candidates = [
+                text.rfind(separator, start + chunk_size // 2, target_end)
+                for separator in ("\n\n", "\n", ". ", " ")
+            ]
+            boundary = max(candidates)
+            if boundary > start:
+                end = boundary + 1
+        chunk = text[start:end].strip()
+        if chunk:
+            chunks.append(chunk)
+        if end >= len(text):
+            break
+        start = max(end - chunk_overlap, start + 1)
     return chunks
 
-def extract_metadata_from_text(text):
+def _fallback_metadata(text):
+    """Return useful, deterministic metadata when paid AI is disabled."""
+    first_line = next((line.strip() for line in text.splitlines() if line.strip()), "Unknown")
+    return {
+        "project": first_line[:80],
+        "team": "Unknown",
+        "week": "Unknown",
+        "artifact_type": "Unknown",
+    }
+
+
+def extract_metadata_from_text(text, use_ai=True):
     """
     Use Claude API to extract metadata from document text.
     
     Returns: dict with project, team, week, artifact_type
     """
     # Initialize Claude client
-    client = Anthropic(api_key=os.getenv("ANTHROPIC_API_KEY"))
+    api_key = get_secret("ANTHROPIC_API_KEY")
+    if not use_ai or not api_key:
+        return _fallback_metadata(text)
+    client = Anthropic(api_key=api_key, timeout=30.0, max_retries=1)
     
     # Create prompt for metadata extraction
     prompt = f"""Analyze this document and extract the following metadata:

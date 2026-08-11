@@ -215,15 +215,13 @@ chroma_db/
 
 # Streamlit
 .streamlit/
+!.streamlit/
+!.streamlit/config.toml
 
 # Environment
 .env
 venv/
 
-# ChromaDB
-chroma_db/
-
-# Streamlit
-.streamlit/
-
 exports/
+upload_history.jsonl
+summary_history.jsonl

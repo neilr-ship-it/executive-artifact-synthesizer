@@ -4,6 +4,8 @@ from pptx import Presentation
 import pandas as pd
 import io
 
+from guardrails import MAX_EXTRACTED_CHARACTERS, UserFacingError
+
 def extract_text_from_file(uploaded_file):
     """
     Extract text from various file types.
@@ -37,7 +39,18 @@ def extract_text_from_file(uploaded_file):
             df = pd.read_csv(uploaded_file)
             text = df.to_string()
         
+        text = text.strip()
+        if not text:
+            raise UserFacingError(
+                "No readable text was found. Scanned PDFs need OCR and are not supported in this demo."
+            )
+        if len(text) > MAX_EXTRACTED_CHARACTERS:
+            text = text[:MAX_EXTRACTED_CHARACTERS]
         return text, file_type
     
-    except Exception as e:
-        return f"Error extracting text: {str(e)}", file_type
+    except UserFacingError:
+        raise
+    except Exception as exc:
+        raise UserFacingError(
+            "The file could not be read. Confirm it is not encrypted or damaged."
+        ) from exc

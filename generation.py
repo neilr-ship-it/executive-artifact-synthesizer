@@ -1,10 +1,24 @@
 from anthropic import Anthropic
-import os
-from dotenv import load_dotenv
 
-load_dotenv()
+from guardrails import get_secret
 
-def generate_3x3_summary(chunks, filters):
+def _demo_summary(chunks):
+    """Create a no-cost extractive preview without sending data to an API."""
+    sentences = []
+    for chunk in chunks:
+        for sentence in chunk["text"].replace("\n", " ").split(". "):
+            sentence = sentence.strip(" -\n\t")
+            if 30 <= len(sentence) <= 240 and sentence not in sentences:
+                sentences.append(sentence)
+    padded = (sentences + ["No additional detail was identified in the selected documents."] * 6)[:6]
+    return {
+        "wins": padded[:2],
+        "upcoming": padded[2:4],
+        "risks": padded[4:6],
+    }
+
+
+def generate_3x3_summary(chunks, filters, use_ai=True):
     """
     Generate a 3x3 executive summary from retrieved chunks.
     
@@ -18,6 +32,10 @@ def generate_3x3_summary(chunks, filters):
     if not chunks:
         return None
     
+    api_key = get_secret("ANTHROPIC_API_KEY")
+    if not use_ai or not api_key:
+        return _demo_summary(chunks)
+
     # Prepare context from chunks
     context = ""
     for i, chunk in enumerate(chunks):
@@ -84,7 +102,7 @@ RISKS:
 2. [Title]: [Description]"""
     
     # Call Claude API
-    client = Anthropic(api_key=os.getenv("ANTHROPIC_API_KEY"))
+    client = Anthropic(api_key=api_key, timeout=45.0, max_retries=1)
     
     response = client.messages.create(
         model="claude-sonnet-4-20250514",

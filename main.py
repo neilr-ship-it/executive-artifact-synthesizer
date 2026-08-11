@@ -1,512 +1,240 @@
+"""Public, privacy-conscious Streamlit demo for executive artifact synthesis."""
+
+from __future__ import annotations
+
+import hashlib
+import os
+from datetime import datetime
+
 import streamlit as st
+
+from database import add_document_to_db, initialize_chromadb
 from document_processor import extract_text_from_file
 from embeddings import chunk_text, extract_metadata_from_text
-from database import initialize_chromadb, add_document_to_db
-from retrieval import get_unique_metadata_values, retrieve_chunks
-from generation import generate_3x3_summary
 from export_summary import export_to_docx, export_to_pdf
-import time
-from datetime import datetime
-import json
-import os
+from generation import generate_3x3_summary
+from guardrails import (
+    MAX_DOCUMENTS_PER_SESSION,
+    MAX_UPLOAD_BYTES,
+    UserFacingError,
+    UsageState,
+    get_secret,
+    reserve_ai_call,
+    reserve_document,
+    validate_upload,
+)
+from retrieval import get_unique_metadata_values, retrieve_chunks
 
-st.set_page_config(page_title="Microsoft RAG System", page_icon="📊", layout="wide")
 
-st.title("Microsoft Executive Summary Generator")
-st.write("Automated synthesis of project artifacts into executive-ready 3x3 summaries")
+st.set_page_config(
+    page_title="Executive Artifact Synthesizer",
+    page_icon="📊",
+    layout="wide",
+    initial_sidebar_state="expanded",
+)
 
-# Initialize database
-collection = initialize_chromadb()
 
-# Create tabs
-tab1, tab2, tab3, tab4 = st.tabs(["Upload Documents", "Generate Summary", "Summary History", "Upload History"])
+def env_flag(name: str, default: bool = False) -> bool:
+    value = get_secret(name)
+    if value is None:
+        value = str(default)
+    return str(value).lower() in {"1", "true", "yes", "on"}
 
-# ========== TAB 1: UPLOAD ==========
-with tab1:
-    st.header("Upload Project Artifacts")
-    
-    uploaded_file = st.file_uploader(
-        "Upload an artifact",
-        type=['pdf', 'docx', 'pptx', 'xlsx', 'csv']
+
+def initialize_session() -> None:
+    if "collection" not in st.session_state:
+        st.session_state.collection = initialize_chromadb()
+        st.session_state.usage = UsageState()
+        st.session_state.processed_hashes = set()
+        st.session_state.files = {}
+        st.session_state.summaries = []
+
+
+def reset_session() -> None:
+    for key in list(st.session_state.keys()):
+        del st.session_state[key]
+    st.rerun()
+
+
+def friendly_failure(action: str, exc: Exception) -> None:
+    if isinstance(exc, UserFacingError):
+        st.warning(str(exc))
+    else:
+        st.error(f"{action} could not be completed. Please try again with a smaller document.")
+
+
+initialize_session()
+collection = st.session_state.collection
+usage = st.session_state.usage
+has_api_key = bool(get_secret("ANTHROPIC_API_KEY"))
+ai_enabled = has_api_key and env_flag("ENABLE_AI", False)
+
+st.title("Executive Artifact Synthesizer")
+st.write("Turn project artifacts into concise, executive-ready wins, upcoming work, and risks.")
+st.caption("Portfolio proof of concept · Uploaded content is isolated to this session and not intentionally retained.")
+
+if ai_enabled:
+    st.info("AI synthesis is enabled. Only upload content you are authorized to share with the AI provider.")
+else:
+    st.info("Safe demo mode is active. The workflow is fully interactive and uses no paid AI calls.")
+
+upload_tab, summary_tab, history_tab = st.tabs(
+    ["1 · Upload", "2 · Generate summary", "3 · Session results"]
+)
+
+with upload_tab:
+    st.subheader("Upload a project artifact")
+    st.write(
+        f"Supported: PDF, Word, PowerPoint, Excel, and CSV · "
+        f"{MAX_UPLOAD_BYTES // (1024 * 1024)} MB maximum · "
+        f"{MAX_DOCUMENTS_PER_SESSION} documents per session"
     )
-    
-    if uploaded_file:
-        # Progress tracking
-        progress_bar = st.progress(0)
-        status_text = st.empty()
-        
-        # Step 1: Extract text
-        status_text.text("Extracting text from file...")
-        progress_bar.progress(20)
-        text, file_type = extract_text_from_file(uploaded_file)
-        time.sleep(0.3)
-        
-        # Step 2: Extract metadata
-        status_text.text("Extracting metadata with AI...")
-        progress_bar.progress(40)
-        metadata = extract_metadata_from_text(text)
-        metadata['artifact_type'] = file_type
-        time.sleep(0.3)
-        
-        # Step 3: Chunk text
-        status_text.text("Splitting text into chunks...")
-        progress_bar.progress(60)
-        chunks = chunk_text(text)
-        time.sleep(0.3)
-        
-        # Step 4: Store in database
-        status_text.text(f"Storing {len(chunks)} chunks in database...")
-        progress_bar.progress(80)
-        
-        num_chunks = add_document_to_db(
-            collection, 
-            chunks, 
-            metadata, 
-            uploaded_file.name
-        )
-        
-        # Complete
-        progress_bar.progress(100)
-        status_text.text("Processing complete!")
-        time.sleep(0.5)
-        
-        # Clear progress indicators
-        progress_bar.empty()
-        status_text.empty()
-        
-        # Log the upload
-        log_entry = {
-            "timestamp": datetime.now().isoformat(),
-            "filename": uploaded_file.name,
-            "project": metadata['project'],
-            "team": metadata['team'],
-            "week": metadata['week'],
-            "type": metadata['artifact_type'],
-            "chunks": num_chunks,
-            "characters": len(text)
-        }
-        
-        # Append to log file
-        log_file = "upload_history.jsonl"
-        with open(log_file, 'a') as f:
-            f.write(json.dumps(log_entry) + '\n')
-        
-        # Display results
-        st.success(f"Successfully stored {uploaded_file.name} in database!")
-        
-        # Show extracted metadata
-        st.subheader("Extracted Metadata:")
-        col1, col2 = st.columns(2)
-        with col1:
-            st.write(f"**Project:** {metadata['project']}")
-            st.write(f"**Team:** {metadata['team']}")
-        with col2:
-            st.write(f"**Week:** {metadata['week']}")
-            st.write(f"**Type:** {metadata['artifact_type']}")
-        
-        # Stats
-        st.subheader("Storage Stats:")
-        col1, col2 = st.columns(2)
-        with col1:
-            st.metric("Total Characters", len(text))
-            st.metric("Chunks Stored", num_chunks)
-        with col2:
-            st.metric("Database Size", collection.count())
+    uploaded_file = st.file_uploader(
+        "Choose a file",
+        type=["pdf", "docx", "pptx", "xlsx", "csv"],
+        accept_multiple_files=False,
+    )
 
-# ========== TAB 2: SEARCH & GENERATE ==========
-with tab2:
-    st.header("Generate Executive Summary")
-    
-    # Get unique values for filters
-    metadata_values = get_unique_metadata_values(collection)
-    
-    if collection.count() == 0:
-        st.info("No documents in database. Upload documents in the 'Upload Documents' tab first.")
-    else:
-        st.subheader("Select Filters")
-        
-        # Create filter dropdowns
-        col1, col2 = st.columns(2)
-        
-        with col1:
-            project = st.selectbox(
-                "Project",
-                ["All"] + metadata_values['projects']
-            )
-            
-            team = st.selectbox(
-                "Team",
-                ["All"] + metadata_values['teams']
-            )
-        
-        with col2:
-            week = st.selectbox(
-                "Week/Period",
-                ["All"] + metadata_values['weeks']
-            )
-            
-            artifact_type = st.selectbox(
-                "Artifact Type",
-                ["All"] + metadata_values['types']
-            )
-        
-        # Search button
-        if st.button("Search Documents", type="primary", use_container_width=True):
-            filters = {
-                'project': project,
-                'team': team,
-                'week': week,
-                'artifact_type': artifact_type
+    if uploaded_file and st.button("Process document", type="primary"):
+        try:
+            validate_upload(uploaded_file)
+            file_bytes = uploaded_file.getvalue()
+            digest = hashlib.sha256(file_bytes).hexdigest()
+            if digest in st.session_state.processed_hashes:
+                raise UserFacingError("This document has already been processed in this session.")
+
+            with st.spinner("Reading and organizing the document…"):
+                text, file_type = extract_text_from_file(uploaded_file)
+                if ai_enabled:
+                    reserve_ai_call(usage)
+                metadata = extract_metadata_from_text(text, use_ai=ai_enabled)
+                metadata["artifact_type"] = file_type
+                chunks = chunk_text(text)
+                reserve_document(usage)
+                add_document_to_db(collection, chunks, metadata, uploaded_file.name)
+
+            st.session_state.processed_hashes.add(digest)
+            st.session_state.files[uploaded_file.name] = {
+                "metadata": metadata,
+                "characters": len(text),
+                "chunks": len(chunks),
             }
-            
-            with st.spinner("Retrieving relevant documents..."):
+            st.success(f"Processed {uploaded_file.name}")
+            left, right = st.columns(2)
+            left.metric("Text characters", f"{len(text):,}")
+            right.metric("Searchable sections", len(chunks))
+            st.write(
+                f"**Project:** {metadata['project']}  \n"
+                f"**Team:** {metadata['team']}  \n"
+                f"**Period:** {metadata['week']}"
+            )
+        except Exception as exc:
+            friendly_failure("The document", exc)
+
+with summary_tab:
+    st.subheader("Generate a 3×3 executive summary")
+    if collection.count() == 0:
+        st.info("Upload at least one document to continue.")
+    else:
+        metadata_values = get_unique_metadata_values(collection)
+        col1, col2 = st.columns(2)
+        project = col1.selectbox("Project", ["All"] + metadata_values["projects"])
+        team = col2.selectbox("Team", ["All"] + metadata_values["teams"])
+        col3, col4 = st.columns(2)
+        week = col3.selectbox("Week / period", ["All"] + metadata_values["weeks"])
+        artifact_type = col4.selectbox("Artifact type", ["All"] + metadata_values["types"])
+        filters = {
+            "project": project,
+            "team": team,
+            "week": week,
+            "artifact_type": artifact_type,
+        }
+
+        if st.button("Generate summary", type="primary", use_container_width=True):
+            try:
                 chunks = retrieve_chunks(collection, filters)
-            
-            # Store in session state
-            st.session_state['all_chunks'] = chunks
-            st.session_state['filters'] = filters
-            
-            if not chunks:
-                st.warning("No documents match your filters. Try adjusting your search criteria.")
-            else:
-                # Group chunks by file
-                files = {}
-                for chunk in chunks:
-                    file_name = chunk['metadata'].get('file_name', 'Unknown')
-                    if file_name not in files:
-                        files[file_name] = {
-                            'chunks': [],
-                            'metadata': chunk['metadata']
-                        }
-                    files[file_name]['chunks'].append(chunk)
-                
-                st.session_state['files'] = files
-                
-                st.success(f"Found {len(chunks)} chunks from {len(files)} documents")
-                
-                # Display retrieved documents
-                st.subheader("Retrieved Documents")
-                
-                for file_name, file_data in files.items():
-                    with st.expander(f"{file_name} ({len(file_data['chunks'])} chunks)"):
-                        st.write(f"**Project:** {file_data['metadata'].get('project', 'Unknown')}")
-                        st.write(f"**Team:** {file_data['metadata'].get('team', 'Unknown')}")
-                        st.write(f"**Week:** {file_data['metadata'].get('week', 'Unknown')}")
-                        st.divider()
-                        
-                        for i, chunk in enumerate(file_data['chunks']):
-                            st.text_area(
-                                f"Chunk {chunk['metadata'].get('chunk_index', i)}",
-                                chunk['text'],
-                                height=150,
-                                key=f"{file_name}_{i}"
-                            )
-        
-        # Document selection for summary generation
-        if 'files' in st.session_state and st.session_state['files']:
-            st.divider()
-            st.subheader("Select Documents for Summary")
-            
-            # Create checkboxes for each file
-            selected_files = []
-            
-            for file_name in st.session_state['files'].keys():
-                if st.checkbox(file_name, value=True, key=f"select_{file_name}"):
-                    selected_files.append(file_name)
-            
-            # Generate summary button
-            if st.button("Generate 3x3 Summary", type="primary", use_container_width=True):
-                if not selected_files:
-                    st.warning("Please select at least one document to generate a summary.")
-                else:
-                    # Filter chunks to only selected files
-                    selected_chunks = []
-                    for file_name in selected_files:
-                        selected_chunks.extend(st.session_state['files'][file_name]['chunks'])
-                    
-                    with st.spinner("Generating executive summary with AI..."):
-                        summary = generate_3x3_summary(selected_chunks, st.session_state['filters'])
-                    
-                    if summary:
-                        st.success("Summary generated successfully!")
-                        
-                        # Log the summary generation
-                        summary_log_entry = {
-                            "timestamp": datetime.now().isoformat(),
-                            "documents": selected_files,
-                            "num_documents": len(selected_files),
-                            "num_chunks": len(selected_chunks),
-                            "filters": st.session_state['filters'],
-                            "summary": summary
-                        }
-                        
-                        summary_log_file = "summary_history.jsonl"
-                        with open(summary_log_file, 'a') as f:
-                            f.write(json.dumps(summary_log_entry) + '\n')
-                        
-                        st.divider()
-                        st.subheader("3x3 Executive Summary")
-                        
-                        st.caption(f"Based on {len(selected_files)} document(s): {', '.join(selected_files)}")
-                        
-                        # Display in columns
-                        col1, col2, col3 = st.columns(3)
-                        
-                        with col1:
-                            st.markdown("### Wins")
-                            for i, win in enumerate(summary['wins'], 1):
-                                st.markdown(f"**{i}.** {win}")
-                        
-                        with col2:
-                            st.markdown("### Upcoming")
-                            for i, item in enumerate(summary['upcoming'], 1):
-                                st.markdown(f"**{i}.** {item}")
-                        
-                        with col3:
-                            st.markdown("### Risks")
-                            for i, risk in enumerate(summary['risks'], 1):
-                                st.markdown(f"**{i}.** {risk}")
-                        
-                        # Export buttons
-                        st.divider()
-                        st.subheader("Export Summary")
-                        
-                        col1, col2 = st.columns(2)
-                        
-                        export_metadata = {
-                            'filters': st.session_state['filters'],
-                            'documents': selected_files,
-                            'num_documents': len(selected_files),
-                            'num_chunks': len(selected_chunks)
-                        }
-                        
-                        with col1:
-                            if st.button("Export to Word (.docx)", use_container_width=True):
-                                timestamp = datetime.now().strftime("%Y%m%d_%H%M%S")
-                                filename = f"3x3_summary_{timestamp}.docx"
-                                filepath = export_to_docx(summary, export_metadata, filename)
-                                
-                                with open(filepath, 'rb') as f:
-                                    st.download_button(
-                                        label="Download Word Document",
-                                        data=f,
-                                        file_name=filename,
-                                        mime="application/vnd.openxmlformats-officedocument.wordprocessingml.document",
-                                        use_container_width=True
-                                    )
-                        
-                        with col2:
-                            if st.button("Export to PDF", use_container_width=True):
-                                timestamp = datetime.now().strftime("%Y%m%d_%H%M%S")
-                                filename = f"3x3_summary_{timestamp}.pdf"
-                                filepath = export_to_pdf(summary, export_metadata, filename)
-                                
-                                with open(filepath, 'rb') as f:
-                                    st.download_button(
-                                        label="Download PDF",
-                                        data=f,
-                                        file_name=filename,
-                                        mime="application/pdf",
-                                        use_container_width=True
-                                    )
+                if not chunks:
+                    raise UserFacingError("No document sections match those filters.")
+                if ai_enabled:
+                    reserve_ai_call(usage)
+                with st.spinner("Synthesizing the selected material…"):
+                    summary = generate_3x3_summary(chunks, filters, use_ai=ai_enabled)
+                documents = sorted({chunk["metadata"].get("file_name", "Unknown") for chunk in chunks})
+                result = {
+                    "timestamp": datetime.now(),
+                    "summary": summary,
+                    "filters": filters,
+                    "documents": documents,
+                    "num_chunks": len(chunks),
+                    "mode": "AI" if ai_enabled else "Demo",
+                }
+                st.session_state.summaries.append(result)
+                st.session_state.latest_summary = result
+            except Exception as exc:
+                friendly_failure("The summary", exc)
 
-# ========== TAB 3: SUMMARY HISTORY ==========
-with tab3:
-    st.header("Summary History")
-    
-    summary_log_file = "summary_history.jsonl"
-    
-    if not os.path.exists(summary_log_file):
-        st.info("No summary history yet. Generate summaries to see history here.")
-    else:
-        # Read log file
-        entries = []
-        with open(summary_log_file, 'r') as f:
-            for line in f:
-                try:
-                    entries.append(json.loads(line))
-                except:
-                    pass
-        
-        if entries:
-            st.write(f"Total summaries generated: {len(entries)}")
-            
-            # Display summaries
-            st.subheader("Generated Summaries")
-            
-            for idx, entry in enumerate(reversed(entries), 1):
-                timestamp = datetime.fromisoformat(entry['timestamp']).strftime("%Y-%m-%d %H:%M:%S")
-                
-                # Create summary title
-                filters_str = []
-                if entry['filters'].get('project') and entry['filters']['project'] != "All":
-                    filters_str.append(f"Project: {entry['filters']['project']}")
-                if entry['filters'].get('team') and entry['filters']['team'] != "All":
-                    filters_str.append(f"Team: {entry['filters']['team']}")
-                if entry['filters'].get('week') and entry['filters']['week'] != "All":
-                    filters_str.append(f"Week: {entry['filters']['week']}")
-                
-                filter_display = ", ".join(filters_str) if filters_str else "All documents"
-                
-                with st.expander(f"Summary #{len(entries) - idx + 1} - {timestamp} - {filter_display}"):
-                    # Show metadata
-                    st.write(f"**Generated:** {timestamp}")
-                    st.write(f"**Documents Used:** {entry['num_documents']}")
-                    st.write(f"**Chunks Processed:** {entry['num_chunks']}")
-                    
-                    # Show filters applied
-                    st.write("**Filters Applied:**")
-                    col1, col2 = st.columns(2)
-                    with col1:
-                        st.write(f"- Project: {entry['filters'].get('project', 'All')}")
-                        st.write(f"- Team: {entry['filters'].get('team', 'All')}")
-                    with col2:
-                        st.write(f"- Week: {entry['filters'].get('week', 'All')}")
-                        st.write(f"- Type: {entry['filters'].get('artifact_type', 'All')}")
-                    
-                    # Show source documents
-                    st.write("**Source Documents:**")
-                    for doc in entry['documents']:
-                        st.write(f"- {doc}")
-                    
-                    st.divider()
-                    
-                    # Show the actual summary
-                    st.subheader("3x3 Executive Summary")
-                    
-                    col1, col2, col3 = st.columns(3)
-                    
-                    with col1:
-                        st.markdown("### Wins")
-                        for i, win in enumerate(entry['summary']['wins'], 1):
-                            st.markdown(f"**{i}.** {win}")
-                    
-                    with col2:
-                        st.markdown("### Upcoming")
-                        for i, item in enumerate(entry['summary']['upcoming'], 1):
-                            st.markdown(f"**{i}.** {item}")
-                    
-                    with col3:
-                        st.markdown("### Risks")
-                        for i, risk in enumerate(entry['summary']['risks'], 1):
-                            st.markdown(f"**{i}.** {risk}")
-                    
-                    # Export buttons for historical summaries
-                    st.divider()
-                    st.subheader("Export This Summary")
-                    
-                    col1, col2 = st.columns(2)
-                    
-                    history_metadata = {
-                        'filters': entry['filters'],
-                        'documents': entry['documents'],
-                        'num_documents': entry['num_documents'],
-                        'num_chunks': entry['num_chunks']
-                    }
-                    
-                    with col1:
-                        if st.button(f"Export to Word (.docx)", key=f"export_docx_{idx}", use_container_width=True):
-                            timestamp_str = datetime.fromisoformat(entry['timestamp']).strftime("%Y%m%d_%H%M%S")
-                            filename = f"3x3_summary_{timestamp_str}.docx"
-                            filepath = export_to_docx(entry['summary'], history_metadata, filename)
-                            
-                            with open(filepath, 'rb') as f:
-                                st.download_button(
-                                    label="Download Word Document",
-                                    data=f,
-                                    file_name=filename,
-                                    mime="application/vnd.openxmlformats-officedocument.wordprocessingml.document",
-                                    key=f"download_docx_{idx}",
-                                    use_container_width=True
-                                )
-                    
-                    with col2:
-                        if st.button(f"Export to PDF", key=f"export_pdf_{idx}", use_container_width=True):
-                            timestamp_str = datetime.fromisoformat(entry['timestamp']).strftime("%Y%m%d_%H%M%S")
-                            filename = f"3x3_summary_{timestamp_str}.pdf"
-                            filepath = export_to_pdf(entry['summary'], history_metadata, filename)
-                            
-                            with open(filepath, 'rb') as f:
-                                st.download_button(
-                                    label="Download PDF",
-                                    data=f,
-                                    file_name=filename,
-                                    mime="application/pdf",
-                                    key=f"download_pdf_{idx}",
-                                    use_container_width=True
-                                )
-            
-            # Option to clear history
-            st.divider()
-            if st.button("Clear Summary History"):
-                os.remove(summary_log_file)
-                st.success("Summary history cleared!")
-                st.rerun()
-        else:
-            st.info("No summary history yet.")
+        if "latest_summary" in st.session_state:
+            result = st.session_state.latest_summary
+            summary = result["summary"]
+            st.caption(
+                f"{result['mode']} mode · {len(result['documents'])} document(s) · "
+                f"{result['num_chunks']} sections"
+            )
+            win_col, upcoming_col, risk_col = st.columns(3)
+            for column, title, items in (
+                (win_col, "Wins", summary["wins"]),
+                (upcoming_col, "Upcoming", summary["upcoming"]),
+                (risk_col, "Risks", summary["risks"]),
+            ):
+                with column:
+                    st.markdown(f"### {title}")
+                    for index, item in enumerate(items, 1):
+                        st.markdown(f"**{index}.** {item}")
 
-# ========== TAB 4: UPLOAD HISTORY ==========
-with tab4:
-    st.header("Upload History")
-    
-    log_file = "upload_history.jsonl"
-    
-    if not os.path.exists(log_file):
-        st.info("No upload history yet. Upload documents to see history here.")
-    else:
-        # Read log file
-        entries = []
-        with open(log_file, 'r') as f:
-            for line in f:
-                try:
-                    entries.append(json.loads(line))
-                except:
-                    pass
-        
-        if entries:
-            st.write(f"Total uploads: {len(entries)}")
-            
-            # Display as table
-            st.subheader("Recent Uploads")
-            
-            for entry in reversed(entries[-20:]):  # Show last 20
-                timestamp = datetime.fromisoformat(entry['timestamp']).strftime("%Y-%m-%d %H:%M:%S")
-                
-                with st.expander(f"{entry['filename']} - {timestamp}"):
-                    col1, col2 = st.columns(2)
-                    with col1:
-                        st.write(f"**Project:** {entry['project']}")
-                        st.write(f"**Team:** {entry['team']}")
-                        st.write(f"**Week:** {entry['week']}")
-                    with col2:
-                        st.write(f"**Type:** {entry['type']}")
-                        st.write(f"**Chunks:** {entry['chunks']}")
-                        st.write(f"**Characters:** {entry['characters']}")
-            
-            # Option to clear history
-            st.divider()
-            if st.button("Clear Upload History"):
-                os.remove(log_file)
-                st.success("Upload history cleared!")
-                st.rerun()
-        else:
-            st.info("No upload history yet.")
+            export_metadata = {
+                "filters": result["filters"],
+                "documents": result["documents"],
+            }
+            docx_path = export_to_docx(summary, export_metadata)
+            pdf_path = export_to_pdf(summary, export_metadata)
+            with open(docx_path, "rb") as docx_file:
+                docx_data = docx_file.read()
+            with open(pdf_path, "rb") as pdf_file:
+                pdf_data = pdf_file.read()
+            download_left, download_right = st.columns(2)
+            download_left.download_button(
+                "Download Word document",
+                docx_data,
+                "executive_summary.docx",
+                "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
+                use_container_width=True,
+            )
+            download_right.download_button(
+                "Download PDF",
+                pdf_data,
+                "executive_summary.pdf",
+                "application/pdf",
+                use_container_width=True,
+            )
 
-# ========== SIDEBAR: DATABASE STATS ==========
+with history_tab:
+    st.subheader("This session")
+    st.write(f"Documents processed: **{usage.documents} / {MAX_DOCUMENTS_PER_SESSION}**")
+    st.write(f"Summaries generated: **{len(st.session_state.summaries)}**")
+    st.write("Nothing here is designed to persist after the session ends.")
+    for index, result in enumerate(reversed(st.session_state.summaries), 1):
+        with st.expander(f"Summary {len(st.session_state.summaries) - index + 1} · {result['timestamp']:%H:%M:%S}"):
+            for section in ("wins", "upcoming", "risks"):
+                st.markdown(f"**{section.title()}**")
+                for item in result["summary"][section]:
+                    st.write(f"- {item}")
+
 with st.sidebar:
-    st.header("Database Stats")
-    st.metric("Total Documents", collection.count())
-    st.metric("Unique Projects", len(metadata_values['projects']))
-    st.metric("Unique Teams", len(metadata_values['teams']))
-    
+    st.header("Privacy & limits")
+    st.write("Uploads are held in isolated, temporary memory for this browser session.")
+    st.write("Do not upload confidential, personal, export-controlled, or regulated information.")
+    st.write("The demo limits file size, document count, extracted text, and AI requests.")
+    if st.button("Clear my session", use_container_width=True):
+        reset_session()
     st.divider()
-    
-    st.header("About")
-    st.write("This system automates the synthesis gap by:")
-    st.write("- Auto-tagging uploaded documents")
-    st.write("- Retrieving relevant information")
-    st.write("- Generating executive summaries")
-    
-    st.divider()
-    
-    st.caption("Built with Streamlit, ChromaDB, and Claude AI")
+    st.caption("Built with Streamlit and optional Claude AI")
